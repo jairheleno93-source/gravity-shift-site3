@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gravity Shift: Overdrive</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: white; user-select: none; }
+        #gameUI { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; padding: 30px; box-sizing: border-box; }
+        #topBar { display: flex; justify-content: space-between; width: 100%; }
+        #scoreBoard { font-size: 28px; text-shadow: 0 0 15px #0ff; font-weight: 900; letter-spacing: 2px; }
+        #speedLevel { font-size: 20px; color: #f0f; text-shadow: 0 0 10px #f0f; font-weight: bold; }
+        #instructions { text-align: center; font-size: 16px; color: #fff; opacity: 0.7; margin-bottom: 20px; letter-spacing: 1px; }
+        
+        #gameOverScreen { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; display: none; pointer-events: auto; background: rgba(10, 0, 20, 0.9); padding: 50px; border: 1px solid #f0f; box-shadow: 0 0 40px rgba(255, 0, 255, 0.5); border-radius: 5px; backdrop-filter: blur(10px); z-index: 100; }
+        #gameOverScreen h1 { color: #f0f; text-shadow: 0 0 20px #f0f; margin-top: 0; font-size: 42px; text-transform: uppercase; letter-spacing: 4px; }
+        button { background: transparent; border: 2px solid #0ff; color: #0ff; padding: 15px 40px; font-size: 18px; cursor: pointer; text-shadow: 0 0 8px #0ff; box-shadow: 0 0 15px rgba(0, 255, 255, 0.2) inset; transition: all 0.3s; font-family: inherit; font-weight: bold; text-transform: uppercase; letter-spacing: 2px; }
+        button:hover { background: #0ff; color: #000; text-shadow: none; box-shadow: 0 0 30px #0ff; transform: scale(1.05); }
+
+        .scanlines { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0) 50%, rgba(0,0,0,0.1) 50%, rgba(0,0,0,0.1)); background-size: 100% 4px; pointer-events: none; z-index: 10; opacity: 0.3; }
+    </style>
+</head>
+<body>
+    <div class="scanlines"></div>
+    <div id="gameUI">
+        <div id="topBar">
+            <div id="scoreBoard">PONTOS: <span id="score">0</span></div>
+            <div id="speedLevel">NÍVEL 1</div>
+        </div>
+        <div id="instructions">SHIFT GRAVITY: SETAS / WASD</div>
+    </div>
+    <div id="gameOverScreen">
+        <h1>SISTEMA FALHOU</h1>
+        <p style="font-size: 24px; margin-bottom: 30px;">Pontuação Final: <span id="finalScore" style="color: #0ff; font-weight: bold;">0</span></p>
+        <button onclick="resetGame()">TENTAR NOVAMENTE</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        // --- GAME STATE ---
+        let score = 0;
+        let isGameOver = false;
+        let baseSpeed = 0.8; // Velocidade inicial mais rápida
+        let currentSpeed = baseSpeed;
+        let framesToSpawn = 40; // Menos tempo entre obstáculos
+        let frameCount = 0;
+        let difficultyLevel = 1;
+
+        // --- SCENE SETUP ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x050011, 0.025);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 150);
+        camera.position.z = 6;
+        camera.position.y = 0;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        // --- LIGHTING ---
+        scene.add(new THREE.AmbientLight(0x222244));
+        const playerLight = new THREE.PointLight(0x00ffff, 2, 20);
+        scene.add(playerLight);
+        const tunnelLight = new THREE.DirectionalLight(0xff00ff, 1);
+        tunnelLight.position.set(0, 0, -10);
+        scene.add(tunnelLight);
+
+        // --- ENVIRONMENT: CLEAN SQUARE TUNNEL ---
+        const gridGroup = new THREE.Group();
+        scene.add(gridGroup);
+        
+        // Geometria alterada para Caixa para remover o "X" do centro
+        const tunnelGeo = new THREE.BoxGeometry(8, 8, 2); 
+        const wireMaterial = new THREE.LineBasicMaterial({ color: 0x0033aa, transparent: true, opacity: 0.6 });
+        
+        for(let i = 0; i < 40; i++) {
+            const edges = new THREE.LineSegments(new THREE.EdgesGeometry(tunnelGeo), wireMaterial);
+            edges.position.z = -i * 3;
+            // Rotacionar 45 graus para manter o formato de diamante, sem X no meio
+            edges.rotation.z = Math.PI / 4; 
+            gridGroup.add(edges);
+        }
+
+        // --- ENVIRONMENT: SPEED LINES ---
+        const particlesGeo = new THREE.BufferGeometry();
+        const particlesCount = 500;
+        const posArray = new Float32Array(particlesCount * 3);
+        for(let i=0; i < particlesCount * 3; i+=3) {
+            posArray[i] = (Math.random() - 0.5) * 20; 
+            posArray[i+1] = (Math.random() - 0.5) * 20; 
+            posArray[i+2] = (Math.random() - 0.5) * -100; 
+        }
+        particlesGeo.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+        const particlesMat = new THREE.PointsMaterial({ size: 0.1, color: 0x00ffff, transparent: true, opacity: 0.8 });
+        const particlesMesh = new THREE.Points(particlesGeo, particlesMat);
+        scene.add(particlesMesh);
+
+        // --- PLAYER ---
+        const playerGroup = new THREE.Group();
+        scene.add(playerGroup);
+
+        const playerGeo = new THREE.BoxGeometry(1.2, 1.2, 2); 
+        const playerMat = new THREE.MeshStandardMaterial({ color: 0x00ffff, emissive: 0x0088ff, emissiveIntensity: 0.5 });
+        const player = new THREE.Mesh(playerGeo, playerMat);
+        const playerEdges = new THREE.LineSegments(new THREE.EdgesGeometry(playerGeo), new THREE.LineBasicMaterial({color: 0xffffff}));
+        player.add(playerEdges);
+        playerGroup.add(player);
+
+        // --- GRAVITY MECHANICS ---
+        const radius = 2.8; 
+        const surfaces = [
+            { x: 0, y: -radius, rotZ: 0 },              
+            { x: radius, y: 0, rotZ: Math.PI / 2 },     
+            { x: 0, y: radius, rotZ: Math.PI },         
+            { x: -radius, y: 0, rotZ: -Math.PI / 2 }    
+        ];
+        let currentSurface = 0;
+        playerGroup.position.set(surfaces[0].x, surfaces[0].y, 0);
+
+        // --- OBSTACLES ---
+        const obstacles = [];
+        const obsGeo = new THREE.BoxGeometry(2.5, 2.5, 1);
+        const obsMat = new THREE.MeshStandardMaterial({ color: 0xff0055, emissive: 0xff0055, emissiveIntensity: 0.8 });
+
+        function spawnObstacles() {
+            let numObstacles = 1;
+            // Dificuldade sobe muito mais rápido agora
+            if (difficultyLevel >= 2) numObstacles = Math.random() > 0.4 ? 2 : 1;
+            if (difficultyLevel >= 4) numObstacles = Math.random() > 0.3 ? 2 : (Math.random() > 0.7 ? 3 : 1);
+
+            const availableSurfaces = [0, 1, 2, 3].sort(() => 0.5 - Math.random());
+            
+            for (let i = 0; i < numObstacles; i++) {
+                const surfaceIndex = availableSurfaces[i];
+                const surf = surfaces[surfaceIndex];
+
+                const obsGroup = new THREE.Group();
+                const obs = new THREE.Mesh(obsGeo, obsMat);
+                const edges = new THREE.LineSegments(new THREE.EdgesGeometry(obsGeo), new THREE.LineBasicMaterial({color: 0xffffff}));
+                obs.add(edges);
+
+                obsGroup.position.set(surf.x, surf.y, -100);
+                obsGroup.rotation.z = surf.rotZ;
+                obsGroup.add(obs);
+                
+                scene.add(obsGroup);
+                obstacles.push(obsGroup);
+            }
+        }
+
+        // --- CONTROLS ---
+        window.addEventListener('keydown', (e) => {
+            if (isGameOver) return;
+            let prevSurface = currentSurface;
+            switch(e.key) {
+                case 'ArrowDown': case 's': case 'S': currentSurface = 0; break;
+                case 'ArrowRight': case 'd': case 'D': currentSurface = 1; break;
+                case 'ArrowUp': case 'w': case 'W': currentSurface = 2; break;
+                case 'ArrowLeft': case 'a': case 'A': currentSurface = 3; break;
+            }
+            if (prevSurface !== currentSurface) {
+                camera.rotation.z = (Math.random() - 0.5) * 0.3; 
+            }
+        });
+
+        // --- RESIZE ---
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // --- RESET ---
+        function resetGame() {
+            obstacles.forEach(obs => scene.remove(obs));
+            obstacles.length = 0;
+            score = 0;
+            baseSpeed = 0.8;
+            currentSpeed = baseSpeed;
+            framesToSpawn = 40;
+            frameCount = 0;
+            difficultyLevel = 1;
+            currentSurface = 0;
+            isGameOver = false;
+            camera.fov = 75;
+            camera.updateProjectionMatrix();
+            
+            document.getElementById('gameOverScreen').style.display = 'none';
+            document.getElementById('score').innerText = score;
+            document.getElementById('speedLevel').innerText = "NÍVEL 1";
+            animate();
+        }
+        window.resetGame = resetGame;
+
+        function gameOver() {
+            isGameOver = true;
+            document.getElementById('gameOverScreen').style.display = 'block';
+            document.getElementById('finalScore').innerText = Math.floor(score);
+            camera.position.x += (Math.random() - 0.5) * 2;
+            camera.position.y += (Math.random() - 0.5) * 2;
+            renderer.render(scene, camera);
+        }
+
+        // --- MAIN LOOP ---
+        function animate() {
+            if (isGameOver) return;
+            requestAnimationFrame(animate);
+
+            frameCount++;
+            
+            // Progressão Rápida de Score
+            score += 0.25; 
+            document.getElementById('score').innerText = Math.floor(score);
+
+            // Sobe de nível a cada 50 pontos (muito mais rápido que os 100 de antes)
+            if (score > difficultyLevel * 50) {
+                difficultyLevel++;
+                baseSpeed += 0.12; // Aumenta a velocidade drasticamente
+                framesToSpawn = Math.max(15, framesToSpawn - 6); // Fica super denso rápido
+                document.getElementById('speedLevel').innerText = "NÍVEL " + difficultyLevel;
+                
+                camera.fov = Math.min(115, 75 + (difficultyLevel * 5));
+                camera.updateProjectionMatrix();
+            }
+
+            currentSpeed = baseSpeed;
+
+            // Animate Tunnel
+            gridGroup.children.forEach(ring => {
+                ring.position.z += currentSpeed;
+                if (ring.position.z > 5) ring.position.z -= 120;
+            });
+
+            // Animate Speed Lines
+            const positions = particlesMesh.geometry.attributes.position.array;
+            for(let i=2; i < particlesCount * 3; i+=3) {
+                positions[i] += currentSpeed * 2;
+                if (positions[i] > 5) positions[i] = -100;
+            }
+            particlesMesh.geometry.attributes.position.needsUpdate = true;
+
+            // Player Movement 
+            const target = surfaces[currentSurface];
+            playerGroup.position.x += (target.x - playerGroup.position.x) * 0.25;
+            playerGroup.position.y += (target.y - playerGroup.position.y) * 0.25;
+            
+            let diff = target.rotZ - playerGroup.rotation.z;
+            if (diff > Math.PI) diff -= Math.PI * 2;
+            if (diff < -Math.PI) diff += Math.PI * 2;
+            playerGroup.rotation.z += diff * 0.25;
+
+            player.rotation.x -= 0.2;
+            playerLight.position.copy(playerGroup.position);
+            playerLight.position.z += 1;
+
+            camera.rotation.z *= 0.85; 
+            camera.position.x = playerGroup.position.x * 0.15;
+            camera.position.y = playerGroup.position.y * 0.15;
+
+            // Spawn
+            if (frameCount % framesToSpawn === 0) {
+                spawnObstacles();
+            }
+
+            // Colisões
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                const obs = obstacles[i];
+                obs.position.z += currentSpeed;
+
+                if (Math.abs(obs.position.z - playerGroup.position.z) < 1.8) {
+                    if (Math.abs(playerGroup.position.x - obs.position.x) < 2.0 && 
+                        Math.abs(playerGroup.position.y - obs.position.y) < 2.0) {
+                        gameOver();
+                    }
+                }
+
+                if (obs.position.z > 10) {
+                    scene.remove(obs);
+                    obstacles.splice(i, 1);
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
